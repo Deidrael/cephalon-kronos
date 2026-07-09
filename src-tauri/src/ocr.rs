@@ -49,14 +49,16 @@ fn ocr_card_image(app: &AppHandle, full: DynamicImage, position: RivenCardPositi
     let sh = full.height() as f64;
     let sx = sw / 1920.0;
     let sy = sh / 1080.0;
+    let sx_eff = sx.min(sy);
+    let x_off = (sw - 1920.0 * sx_eff) / 2.0;
     let scale = USER_UI_SCALE.load(Ordering::SeqCst) as f64 / 100.0;
 
     let (bx, by, bw, bh) = position.bounds_1080p();
     let box_cx = bx + bw / 2.0;
     let box_cy = by + bh / 2.0;
-    let scaled_cx = (960.0 + (box_cx - 960.0) * scale) * sx;
+    let scaled_cx = x_off + (960.0 + (box_cx - 960.0) * scale) * sx_eff;
     let scaled_cy = (540.0 + (box_cy - 540.0) * scale) * sy;
-    let scaled_w = bw * scale * sx;
+    let scaled_w = bw * scale * sx_eff;
     let scaled_h = bh * scale * sy;
     let cx = (scaled_cx - scaled_w / 2.0).round() as u32;
     let cy = (scaled_cy - scaled_h / 2.0).round() as u32;
@@ -720,6 +722,8 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             let sh = screen.height() as f64;
             let sx = sw / 1920.0;
             let sy = sh / 1080.0;
+            let sx_eff = sx.min(sy);
+            let x_off = (sw - 1920.0 * sx_eff) / 2.0;
             let active_scale = USER_UI_SCALE.load(Ordering::SeqCst) as f64 / 100.0;
 
             // ── Strip crop (adjusted for resolution and active UI scale using centered scaling) ─────
@@ -735,9 +739,9 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             let scaled_strip_x = scaled_strip_cx - scaled_strip_w / 2.0;
             let scaled_strip_y = scaled_strip_cy - scaled_strip_h / 2.0;
 
-            let strip_x = (scaled_strip_x * sx) as u32;
+            let strip_x = (x_off + scaled_strip_x * sx_eff) as u32;
             let strip_y = (scaled_strip_y * sy) as u32;
-            let strip_w = (scaled_strip_w * sx).max(1.0) as u32;
+            let strip_w = (scaled_strip_w * sx_eff).max(1.0) as u32;
             let strip_h = (scaled_strip_h * sy).max(1.0) as u32;
 
             let rgb_full = DynamicImage::ImageRgba8(screen).to_rgb8();
@@ -750,14 +754,14 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
 
             // ── Scale templates to current resolution + UI scale (cached) ─────
             let scale_changed = (active_scale - cached_scale).abs() > f64::EPSILON
-                || (sx - cached_sx).abs() > f64::EPSILON
+                || (sx_eff - cached_sx).abs() > f64::EPSILON
                 || (sy - cached_sy).abs() > f64::EPSILON;
             if scale_changed {
                 cached_scale = active_scale;
-                cached_sx = sx;
+                cached_sx = sx_eff;
                 cached_sy = sy;
                 scaled_templates = templates.iter().filter_map(|tmpl| {
-                    let tw = ((tmpl.width()  as f64 * sx * active_scale).round() as u32).max(1);
+                    let tw = ((tmpl.width()  as f64 * sx_eff * active_scale).round() as u32).max(1);
                     let th = ((tmpl.height() as f64 * sy * active_scale).round() as u32).max(1);
                     if tw > strip_w || th > strip_h { return None; }
                     let scaled = image::imageops::resize(
@@ -779,7 +783,7 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             for (i, &cx_1080p) in CENTERS_1080P.iter().enumerate() {
                 // Scale the horizontal center towards screen center (960) by active_scale
                 let scaled_cx = 960.0 + (cx_1080p as f64 - 960.0) * active_scale;
-                let abs_x = (scaled_cx * sx).round() as i32;
+                let abs_x = (x_off + scaled_cx * sx_eff).round() as i32;
                 let strip_cx = abs_x - strip_x as i32;
 
                 // Save individual debug crops for manual scans
@@ -1018,12 +1022,14 @@ fn run_ocr_with_retry(app: AppHandle, squad_size: usize, is_debug: bool, capture
         let sh = dynamic_image.height() as f64;
         let sx = sw / 1920.0;
         let sy = sh / 1080.0;
+        let sx_eff = sx.min(sy);
+        let x_off = (sw - 1920.0 * sx_eff) / 2.0;
         
         let mut coords = Vec::new();
         for (fx, fy, fw, fh) in raw_coords {
-            let s_fx = (fx as f64 * sx).round() as u32;
+            let s_fx = (x_off + fx as f64 * sx_eff).round() as u32;
             let s_fy = (fy as f64 * sy).round() as u32;
-            let s_fw = (fw as f64 * sx).round() as u32;
+            let s_fw = (fw as f64 * sx_eff).round() as u32;
             let s_fh = (fh as f64 * sy).round() as u32;
             coords.push((s_fx, s_fy, s_fw, s_fh));
         }
@@ -1185,11 +1191,13 @@ pub async fn save_debug_screenshot(app: AppHandle) -> Result<String, String> {
     let sh = dynamic_image.height() as f64;
     let sx = sw / 1920.0;
     let sy = sh / 1080.0;
+    let sx_eff = sx.min(sy);
+    let x_off = (sw - 1920.0 * sx_eff) / 2.0;
 
     for (i, &(bx, by, bw, bh)) in rects.iter().enumerate() {
-        let s_bx = (bx as f64 * sx).round() as u32;
+        let s_bx = (x_off + bx as f64 * sx_eff).round() as u32;
         let s_by = (by as f64 * sy).round() as u32;
-        let s_bw = (bw as f64 * sx).round() as u32;
+        let s_bw = (bw as f64 * sx_eff).round() as u32;
         let s_bh = (bh as f64 * sy).round() as u32;
 
         let crop = dynamic_image.crop_imm(s_bx, s_by, s_bw, s_bh);
