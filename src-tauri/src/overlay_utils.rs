@@ -114,15 +114,39 @@ fn get_focused_monitor(app_handle: &AppHandle) -> Result<tauri::Monitor, String>
     Err("could not determine focused monitor".to_string())
 }
 
+/// Get the effective scale factor for this window.
+///
+/// On Linux/XWayland, `monitor.scale_factor()` returns the Wayland output
+/// scale, which can differ from the XWayland buffer scale. GTK's
+/// `scale_factor()` accounts for XWayland scaling and is the correct
+/// factor for converting between "window logical" and "X11 physical" size.
+fn window_scale(window: &tauri::WebviewWindow) -> f64 {
+    #[cfg(target_os = "linux")]
+    if let Ok(gtk_win) = window.gtk_window() {
+        use gtk::prelude::*;
+        let s = gtk_win.scale_factor() as f64;
+        if s > 0.0 {
+            return s;
+        }
+    }
+    // Fallback: the monitor scale
+    if let Ok(mon) = window.current_monitor() {
+        if let Some(m) = mon {
+            return m.scale_factor();
+        }
+    }
+    1.0
+}
+
 fn calculate_position(
     label: &str,
     monitor: &tauri::Monitor,
     width: f64,
     height: f64,
+    scale: f64,
 ) -> PhysicalPosition<i32> {
     let mon_pos = monitor.position();
     let mon_size = monitor.size();
-    let scale = monitor.scale_factor();
     let margin = (16.0 * scale) as i32;
     let phys_w = (width * scale) as i32;
 
@@ -509,7 +533,8 @@ pub fn show_window_internal(app_handle: &AppHandle, label: &str) -> Result<(), S
 
     let monitor = get_overlay_monitor(app_handle, label)?;
     let (w, h) = overlay_size(label);
-    let pos = calculate_position(label, &monitor, w, h);
+    let scale = window_scale(&window);
+    let pos = calculate_position(label, &monitor, w, h, scale);
 
     eprintln!("[OVERLAY] target pos=({},{})", pos.x, pos.y);
 
@@ -734,7 +759,8 @@ fn overlay_size(label: &str) -> (f64, f64) {
     }
 }
 
-
+// sidebar_position and show_sidebar_window were removed by upstream
+// (replaced by show_sidebar_internal / hide_sidebar_internal)
 
 pub fn resize_overlay_window(
     app_handle: &AppHandle,
@@ -751,16 +777,14 @@ pub fn resize_overlay_window(
 
     if height > 40.0 {
         let monitor = get_overlay_monitor(app_handle, label)?;
-        let pos = calculate_position(label, &monitor, width, height);
-        let scale = monitor.scale_factor();
+        let scale = window_scale(&window);
+        let pos = calculate_position(label, &monitor, width, height, scale);
         let phys_w = (width * scale) as u32;
         let phys_h = (height * scale) as u32;
-
-
-        
         #[cfg(target_os = "linux")]
         {
             let was_visible = window.is_visible().unwrap_or(false);
+
             if let Some((xdisplay, xid)) = get_x11_ids(&window) {
                 apply_x11_overlay_hints(xdisplay, xid, was_visible, None);
             }
