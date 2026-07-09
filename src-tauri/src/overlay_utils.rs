@@ -240,6 +240,7 @@ extern "C" {
         data: *const u8,
         nelements: i32,
     ) -> i32;
+    fn XDeleteProperty(display: *mut std::ffi::c_void, w: u64, property: u64) -> i32;
     fn XSetInputFocus(
         display: *mut std::ffi::c_void,
         focus: u64,
@@ -373,6 +374,25 @@ fn apply_x11_overlay_hints(xdisplay: *mut std::ffi::c_void, xid: u64, already_ma
         }
 
         eprintln!("[OVERLAY] apply_x11_overlay_hints: XID={} already_mapped={} -> ABOVE|STICKY + DESKTOP=0xFFFFFFFF + undecorated", xid, already_mapped);
+    }
+}
+
+/// Clear `_NET_WM_BYPASS_COMPOSITOR` before the window is unmapped so KWin
+/// re-engages compositing and properly tears down any overlay plane, rather
+/// than leaving the last buffer visible as a persistent "ghost rectangle".
+#[cfg(target_os = "linux")]
+pub fn hide_overlay_x11(window: &WebviewWindow) {
+    if let Some((xdisplay, xid)) = get_x11_ids(window) {
+        unsafe {
+            let bypass = XInternAtom(
+                xdisplay,
+                b"_NET_WM_BYPASS_COMPOSITOR\0".as_ptr() as *const i8,
+                0,
+            );
+            XDeleteProperty(xdisplay, xid, bypass);
+            XSync(xdisplay, 0);
+            eprintln!("[OVERLAY] hide_overlay_x11: XID={} BYPASS_COMPOSITOR cleared", xid);
+        }
     }
 }
 
@@ -815,7 +835,11 @@ pub fn resize_overlay_window(
             .map_err(|e| format!("set_skip_taskbar failed: {e}"))?;
     } else {
         clear_shown_overlay(label);
-        window.hide().map_err(|e| format!("hide failed: {e}"))?;
+        #[cfg(target_os = "linux")]
+        hide_overlay_x11(&window);
+        window
+            .hide()
+            .map_err(|e| format!("hide failed: {e}"))?;
     }
 
     Ok(())

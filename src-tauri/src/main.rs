@@ -1439,6 +1439,8 @@ fn hide_overlay_window(
 ) -> Result<(), String> {
     overlay_utils::clear_shown_overlay(&label);
     if let Some(w) = app_handle.get_webview_window(&label) {
+        #[cfg(target_os = "linux")]
+        overlay_utils::hide_overlay_x11(&w);
         let _ = w.hide();
     }
     Ok(())
