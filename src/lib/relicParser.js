@@ -300,6 +300,7 @@ export function getRewardInventoryContext(rewardUniqueName, inventoryData, expor
         return iClean === aClean || iClean === rClean;
       })) {
         parentRecipe = bpRecipe;
+        parentRecipeUniqueName = bpUniqueName;
         parentName = resolveDisplayName(bpRecipe.resultType, exportData, locale).replace(new RegExp(bpSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\\\$&') + '$'), '').trim();
         break;
       }
