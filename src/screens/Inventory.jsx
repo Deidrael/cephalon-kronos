@@ -1137,6 +1137,30 @@ export default function Inventory() {
                                     <span className="text-[10px] font-black uppercase tracking-wider">{t('ui.inventory.badge_vaulted')}</span>
                                   </div>
                                 }
+
+                                {/* Needed as a crafted ingredient (e.g. two Lex Primes for Aklex Prime) */}
+                                {set.requiredBy?.length > 0 &&
+                                  <Tooltip
+                                    position="top"
+                                    content={
+                                      <div className="space-y-1 max-w-[220px]">
+                                        <p className="text-[10px] font-black uppercase text-amber-400">{t('ui.inventory.needed_to_craft')}</p>
+                                        {set.requiredBy.map(d =>
+                                          <p key={d.name} className="text-[11px] text-kronos-text flex justify-between gap-2">
+                                            <span>{d.name}</span>
+                                            <span className="text-kronos-dim font-bold">×{d.count}</span>
+                                          </p>
+                                        )}
+                                      </div>
+                                    }>
+                                    <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg border bg-amber-500/10 border-amber-500/30 text-amber-400">
+                                      <Zap size={10} className="fill-current" />
+                                      <span className="text-[10px] font-black uppercase tracking-wider">
+                                        {t('ui.inventory.needed_to_craft')} {set.requiredBy.map(d => `${d.name} ×${d.count}`).join(', ')}
+                                      </span>
+                                    </div>
+                                  </Tooltip>
+                                }
                               </div>
                             </div>
                           </div>
