@@ -2091,14 +2091,19 @@ export function parseInventory(raw, exports, dict, locale = 'en', i18nData = nul
     const fullName = relicNameFromPath(un, ERel);
     const era = fullName.split(' ')[0] ?? 'Other';
     const baseName = (fullName || 'Unknown Relic').replace(/\s\((Intact|Exceptional|Flawless|Radiant)\)$/, '').trim();
-    const relicId = baseName;
+    // Group by internal relic identity, not display name. warframe-items labels
+    // every relic with category "Relics" (e.g. both Axi P8 and Axi P9 become
+    // "Axi ... Relic"), so grouping by the derived name collapses distinct
+    // relics into one card and keeps only the first relic's rewards.
+    const relicId = relicGroupKey(un, ERel);
 
     if (!relicGroups[relicId]) {
       const relDescLoctag = entry?.description ?? '';
       const relRawDesc = relDescLoctag ? (dict[relDescLoctag] || dict['/' + relDescLoctag] || '') : '';
       const relDescription = relRawDesc ? relRawDesc.replace(/\|[^|]+\|/g, '').replace(/<[^>]*>/g, '').trim() : '';
       relicGroups[relicId] = {
-        unique_name: relicId,
+        unique_name: baseName,
+        group_key: relicId,
         name: baseName,
         era,
         vaulted: !!entry?.vaultedAt,
@@ -2835,7 +2840,7 @@ export function parseInventory(raw, exports, dict, locale = 'en', i18nData = nul
  */
 export function relicNameFromPath(path, ERel = {}) {
   const leaf = path.split('/').at(-1) ?? path;
-  const entry = ERel[path];
+  const entry = ERel[path] ?? {};
 
   const qualityMap = {
     'Bronze': 'Intact',
@@ -2851,39 +2856,76 @@ export function relicNameFromPath(path, ERel = {}) {
     'VPQ_PLATINUM': 'Radiant'
   };
 
-  if (entry) {
-    const era = entry.era || 'Unknown';
-    const cat = entry.category || 'Unknown';
-    let quality = 'Intact';
+  const eras = ['Lith', 'Meso', 'Neo', 'Axi', 'Requiem'];
+  const tierMatch = leaf.match(/^T([1-5])VoidProjection/i);
+  const tierEra = { '1': 'Lith', '2': 'Meso', '3': 'Neo', '4': 'Axi', '5': 'Requiem' }[tierMatch?.[1]];
+  const wordQualities = ['Intact', 'Exceptional', 'Flawless', 'Radiant'];
 
-    if (entry.quality && vpqMap[entry.quality]) {
-      quality = vpqMap[entry.quality];
-    } else {
-      for (const [raw, clean] of Object.entries(qualityMap)) {
-        if (leaf.endsWith(raw)) { quality = clean; break; }
-      }
-    }
+  // warframe-items pre-resolves relic names to English literals like
+  // "Axi P8 Intact". The original export instead carries era/category/quality.
+  // Both must produce "Axi P8 Relic (Intact)" for grouping to work.
+  const wiName = typeof entry.name === 'string' && !entry.name.startsWith('/') ? entry.name : '';
+  const nameEra = eras.find(e => wiName.startsWith(`${e} `));
+  const era = eras.includes(entry.era) ? entry.era : (nameEra || tierEra || 'Unknown');
 
-    return `${era} ${cat} Relic (${quality})`;
+  let quality = vpqMap[entry.quality] || '';
+  if (!quality && wiName) {
+    quality = wordQualities.find(q =>
+      wiName === q || wiName.endsWith(` ${q}`) || wiName.endsWith(` (${q})`)
+    ) || '';
   }
-
-  // Fallback if no entry found
-  const tierMatch = leaf.match(/^T(\d)VoidProjection/i);
-  if (tierMatch) {
-    const tiers = { '1': 'Lith', '2': 'Meso', '3': 'Neo', '4': 'Axi', '5': 'Requiem' };
-    const era = tiers[tierMatch[1]] || 'Other';
-    let rest = leaf.replace(/^T\dVoidProjection/i, '');
-    let quality = '';
+  if (!quality) {
     for (const [raw, clean] of Object.entries(qualityMap)) {
-      if (rest.endsWith(raw)) {
-        rest = rest.replace(raw, '');
-        quality = clean;
+      if (leaf.endsWith(raw)) { quality = clean; break; }
+    }
+  }
+  quality = quality || 'Intact';
+
+  // warframe-items uses the generic category "Relics"; only the original
+  // export has the real relic code (P8, S18, I, ...). Fall back to the WI name
+  // or the internal path so new relics still get distinct cards.
+  let cat = entry.category && entry.category !== 'Relic' && entry.category !== 'Relics'
+    ? entry.category
+    : '';
+
+  if (!cat && wiName) {
+    let rest = nameEra ? wiName.slice(nameEra.length).trim() : wiName;
+    rest = rest.replace(/\s*\((?:Intact|Exceptional|Flawless|Radiant)\)\s*$/i, '').trim();
+    for (const q of wordQualities) {
+      if (rest === q || rest.endsWith(` ${q}`)) {
+        rest = rest === q ? '' : rest.slice(0, -(q.length + 1)).trim();
         break;
       }
     }
-    const baseName = splitPascal(rest).replace(/Relic$/, '').trim();
-    return `${era} ${baseName} Relic${quality ? ` (${quality})` : ''}`;
+    cat = rest.replace(/\s*Relics?\s*$/i, '').trim();
   }
 
-  return splitPascal(leaf.replace(/Relic$/, ' Relic')).trim();
+  if (!cat && tierEra) {
+    let rest = leaf.replace(/^T\dVoidProjection/i, '');
+    for (const [raw] of Object.entries(qualityMap)) {
+      if (rest.endsWith(raw)) { rest = rest.slice(0, -raw.length); break; }
+    }
+    rest = rest.replace(/^(Bronze|Silver|Gold|Platinum)/i, '');
+    cat = splitPascal(rest).replace(/Relic$/, '').trim();
+  }
+
+  return `${era} ${cat || 'Unknown'} Relic (${quality})`;
+}
+
+/**
+ * Stable group key for one relic across all four refinements.
+ * Uses the internal relic path rather than the display name because two
+ * different relics can share a display code in stale export data.
+ */
+export function relicGroupKey(path, ERel = {}) {
+  const leaf = path.split('/').at(-1) ?? path;
+  const entry = ERel[path] ?? {};
+  const era = relicNameFromPath(path, ERel).split(' ')[0] || 'Unknown';
+  const base = leaf
+    .replace(/^T\dVoidProjection/i, '')
+    .replace(/^(Bronze|Silver|Gold|Platinum)/i, '')
+    .replace(/(Bronze|Silver|Gold|Platinum|Intact|Exceptional|Flawless|Radiant)$/i, '')
+    .replace(/Relic$/i, '')
+    .trim() || (entry.name || leaf);
+  return `${era}|${base}`;
 }
