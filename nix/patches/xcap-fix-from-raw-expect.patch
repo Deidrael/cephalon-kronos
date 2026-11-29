@@ -1,0 +1,135 @@
+--- a/src/linux/wayland_capture.rs	2026-07-06 23:17:49.579773587 -0500
++++ b/src/linux/wayland_capture.rs	2026-07-06 23:18:20.371603431 -0500
+@@ -9,6 +9,7 @@
+     collections::HashMap,
+     env::temp_dir,
+     fs::{self},
++    process::Command,
+     sync::{Arc, Mutex},
+     time::{Duration, SystemTime, UNIX_EPOCH},
+ };
+@@ -172,31 +173,96 @@
+ 
+ static DBUS_LOCK: Mutex<()> = Mutex::new(());
+ 
+-fn wlroots_screenshot(
++/// Parse `hyprctl monitors` output and return (name, width, height) tuples.
++///
++/// Output format:
++///   Monitor <NAME> (ID <N>):
++///       <WIDTH>x<HEIGHT>@<REFRESH> at <X>x<Y>
++fn parse_hyprctl_monitors() -> XCapResult<Vec<(String, i32, i32)>> {
++    let output = Command::new("hyprctl")
++        .args(["monitors"])
++        .output()
++        .map_err(|e| XCapError::new(&format!("hyprctl failed: {e}")))?;
++    if !output.status.success() {
++        return Err(XCapError::new("hyprctl monitors returned non-zero"));
++    }
++    let text = String::from_utf8_lossy(&output.stdout);
++    let lines: Vec<&str> = text.lines().collect();
++    let mut monitors = Vec::new();
++
++    let mut i = 0;
++    while i < lines.len() {
++        let line = lines[i].trim();
++        if let Some(rest) = line.strip_prefix("Monitor ") {
++            let name = rest.split(" (ID").next().unwrap_or("").to_string();
++            if !name.is_empty() {
++                // Resolution is on the next non-empty line: "WxH@R at XxY"
++                let (w, h) = if i + 1 < lines.len() {
++                    let rline = lines[i + 1].trim();
++                    if let Some(res_part) = rline.split('@').next() {
++                        if let Some((w_str, h_str)) = res_part.split_once('x') {
++                            if let (Ok(w), Ok(h)) = (w_str.parse::<i32>(), h_str.parse::<i32>()) {
++                                (w, h)
++                            } else {
++                                (0, 0)
++                            }
++                        } else {
++                            (0, 0)
++                        }
++                    } else {
++                        (0, 0)
++                    }
++                } else {
++                    (0, 0)
++                };
++                monitors.push((name, w, h));
++            }
++        }
++        i += 1;
++    }
++
++    Ok(monitors)
++}
++
++/// Capture a specific monitor output using `grim -o`.
++///
++/// xcap passes (x, y, width, height) in X11 coordinate space, but grim operates
++/// in Wayland compositor coordinates which may differ (e.g. when monitors sit at
++/// negative offsets).  Rather than translating coordinate spaces, we identify the
++/// target output by matching its native resolution against `width` x `height`,
++/// then capture it directly with `grim -o <output>` — grim handles the compositor
++/// plumbing.
++fn grim_screenshot(
+     x_coordinate: i32,
+     y_coordinate: i32,
+     width: i32,
+     height: i32,
+ ) -> XCapResult<RgbaImage> {
+-    let wayshot_connection = libwayshot::WayshotConnection::new()?;
+-    let capture_region = libwayshot::CaptureRegion {
+-        x_coordinate,
+-        y_coordinate,
+-        width,
+-        height,
+-    };
+-    let rgba_image = wayshot_connection.screenshot(capture_region, false)?;
+-
+-    // libwayshot returns image 0.24 RgbaImage
+-    // we need image 0.25 RgbaImage
+-    let image = image::RgbaImage::from_raw(
+-        rgba_image.width(),
+-        rgba_image.height(),
+-        rgba_image.into_raw(),
+-    )
+-    .expect("Conversion of PNG -> Raw -> PNG does not fail");
++    let monitors = parse_hyprctl_monitors()?;
++    let target = monitors
++        .iter()
++        .find(|(_, w, h)| *w == width && *h == height)
++        .ok_or_else(|| XCapError::new("no monitor matching resolution found"))?;
++
++    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?;
++    let filename = format!("/tmp/grim-{}.png", timestamp.as_micros());
+ 
+-    Ok(image)
++    let status = Command::new("grim")
++        .args(["-o", &target.0, &filename])
++        .status()
++        .map_err(|e| XCapError::new(&format!("grim failed: {e}")))?;
++
++    if !status.success() {
++        return Err(XCapError::new("grim screenshot failed"));
++    }
++
++    // grim -o captures the output at its native resolution, which matches
++    // width x height. Crop from (0, 0) to return the expected region.
++    let rgba_image = png_to_rgba_image(&filename, 0, 0, width, height)?;
++
++    fs::remove_file(&filename)?;
++
++    Ok(rgba_image)
+ }
+ 
+ pub fn wayland_capture(x: i32, y: i32, width: i32, height: i32) -> XCapResult<RgbaImage> {
+@@ -205,7 +271,7 @@
+     let conn = Connection::new_session()?;
+     let res = org_gnome_shell_screenshot(&conn, x, y, width, height)
+         .or_else(|_| org_freedesktop_portal_screenshot(&conn, x, y, width, height))
+-        .or_else(|_| wlroots_screenshot(x, y, width, height));
++        .or_else(|_| grim_screenshot(x, y, width, height));
+ 
+     drop(lock);
+ 
