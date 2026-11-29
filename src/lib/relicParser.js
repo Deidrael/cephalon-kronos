@@ -313,6 +313,23 @@ export function getRewardInventoryContext(rewardUniqueName, inventoryData, expor
     }
   }
 
+  const normalizeUN = (s) => s ? s.replace('/StoreItems/', '/').toLowerCase() : '';
+
+  // If the parent prime is itself consumed by another recipe (e.g. two built
+  // Lex Primes are needed for Aklex Prime), account for the copies still
+  // missing so relic rewards keep pointing at the extra set.
+  const parentResultType = parentRecipe?.resultType ?? (recipe ? rewardUniqueName : null);
+  const findParentOwned = (arr) => arr?.find(i => normalizeUN(i.unique_name) === normalizeUN(parentResultType));
+  const parentOwnedCount = parentResultType
+    ? ((findParentOwned(inventoryData.all) || findParentOwned(inventoryData.prime_parts))?.quantity ?? 0)
+    : 0;
+  const primeSet = inventoryData.primeSets?.[parentName]
+    || (parentResultType ? Object.values(inventoryData.primeSets ?? {}).find(s => normalizeUN(s.setPath) === normalizeUN(parentResultType)) : null);
+  const requiredBy = primeSet?.requiredBy ?? [];
+  const setsRequired = requiredBy.reduce((sum, d) => sum + (d.count ?? 1), 0);
+  const setsRemaining = setsRequired > 0 ? Math.max(0, setsRequired - parentOwnedCount) : 0;
+  const needMultiplier = setsRemaining > 0 ? setsRemaining : 1;
+
   const subcomponents = (parentRecipe?.ingredients || []).map(ing => {
     const ingName = resolveDisplayName(ing.ItemType, exportData, locale);
     const ingBpUniqueName = bpLookup[ing.ItemType];
@@ -346,7 +363,7 @@ export function getRewardInventoryContext(rewardUniqueName, inventoryData, expor
       name: ingName,
       uniqueName: ing.ItemType,
       have: haveCrafted,
-      need: ing.ItemCount ?? 1,
+      need: (ing.ItemCount ?? 1) * needMultiplier,
       bpCount: compIsResource ? 0 : bpCount,
       hasBlueprint: !compIsResource && !!ingBpUniqueName,
       isResource: compIsResource,
@@ -355,7 +372,6 @@ export function getRewardInventoryContext(rewardUniqueName, inventoryData, expor
   }).filter(c => c.need > 0);
 
   // Now determine the item's own counts - with path normalization for /StoreItems/ prefix
-  const normalizeUN = (s) => s ? s.replace('/StoreItems/', '/').toLowerCase() : '';
   const rNorm = normalizeUN(rewardUniqueName);
   const findInInventory = (arr) => arr?.find(i => normalizeUN(i.unique_name) === rNorm);
   let rewardEntry = findInInventory(inventoryData.all)
@@ -412,7 +428,11 @@ export function getRewardInventoryContext(rewardUniqueName, inventoryData, expor
     isMastered: parentIsMastered,
     isForma,
     isResource,
-    vaulted: !!(inventoryData.primeSets?.[parentName]?.vaulted),
+    vaulted: !!primeSet?.vaulted,
+    requiredBy,
+    setsRequired,
+    setsBuilt: parentOwnedCount,
+    setsRemaining,
     subcomponents,
   };
 }
