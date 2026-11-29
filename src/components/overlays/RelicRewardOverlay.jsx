@@ -384,6 +384,11 @@ function RewardSlot({ confirmed, isLocal, price }) {
                 VAULTED
               </span>
         }
+          {inv.setsRemaining > 0 &&
+        <div className="mt-1 text-[9px] font-black uppercase tracking-wider text-amber-400">
+              Need {inv.setsRemaining} more {inv.setsRemaining === 1 ? 'set' : 'sets'} for {inv.requiredBy?.map(d => d.name).join(', ')} ({inv.setsBuilt}/{inv.setsRequired} built)
+            </div>
+        }
         </div>
       }
 
