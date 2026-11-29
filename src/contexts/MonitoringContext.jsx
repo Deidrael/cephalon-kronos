@@ -942,7 +942,7 @@ export function MonitoringProvider({ children }) {
 
         // Global relic rewards are used when no squad relics are cached, and as
         // a fallback because the cached relic pool can be stale/incomplete.
-        const buildGlobalCandidates = () => (globalRewardPool || []).filter(item => {
+        const globalCandidates = (globalRewardPool || []).filter(item => {
           if (!item || !item.name) return false;
           const n = item.name.toUpperCase();
           return n.includes('PRIME') || n.includes('BLUEPRINT') || n === 'FORMA BLUEPRINT' ||
@@ -950,31 +950,30 @@ export function MonitoringProvider({ children }) {
             n.includes('STAR') || n.includes('REQUIEM') || n.includes('ADAPTER');
         });
 
-        // Build candidate pool from cached squad relics when available
-        let candidates = [];
-        const currentRelics = fissureStateRef.current.squad_relics || [];
-        if (currentRelics.length > 0) {
-          const seen = new Set();
-          for (const r of currentRelics) {
-            if (r.rewards) r.rewards.forEach(rew => {
-              if (!seen.has(rew.uniqueName)) {
-                candidates.push(rew);
-                seen.add(rew.uniqueName);
-              }
+        // Match against both the cached squad relic rewards and the global
+        // pool. A stale/incomplete squad cache must not let a merely similar
+        // reward win over the exact item shown on screen ("Braton Prime
+        // Barrel" was being accepted as "Sybaris Prime Barrel").
+        const candidates = [];
+        const seen = new Set();
+        const addCandidate = (item, key) => {
+          if (!item || !item.name || seen.has(key)) return;
+          candidates.push(item);
+          seen.add(key);
+        };
+
+        for (const r of (fissureStateRef.current.squad_relics || [])) {
+          if (r.rewards) r.rewards.forEach(rew => addCandidate(rew, rew.uniqueName || rew.name));
+          // Add Requiem candidates if a T5 relic is in play
+          if (r.tier === 'Requiem') {
+            ['Fass', 'Jahu', 'Khra', 'Lohk', 'Netra', 'Ris', 'Vome', 'Xata'].forEach(name => {
+              const reqName = `Requiem ${name}`;
+              addCandidate({ uniqueName: reqName, name: reqName, ducats: 0 }, reqName);
             });
-            // Add Requiem candidates if a T5 relic is in play
-            if (r.tier === 'Requiem') {
-              ['Fass', 'Jahu', 'Khra', 'Lohk', 'Netra', 'Ris', 'Vome', 'Xata'].forEach(name => {
-                const reqName = `Requiem ${name}`;
-                if (!seen.has(reqName)) {
-                  candidates.push({ uniqueName: reqName, name: reqName, ducats: 0 });
-                  seen.add(reqName);
-                }
-              });
-            }
           }
-        } else {
-          candidates = buildGlobalCandidates();
+        }
+        for (const item of globalCandidates) {
+          addCandidate(item, item.uniqueName || item.name);
         }
 
         const isRequiem = res.text.startsWith('Requiem ');
@@ -985,11 +984,6 @@ export function MonitoringProvider({ children }) {
           bestMatch = { uniqueName: modName, name: modName, ducats: 0, isRequiem: true };
         } else {
           bestMatch = fuzzyMatchReward(res.text, candidates, 0.60);
-          // Squad relic cache may be stale or miss non-relic drops that still
-          // appear in the reward UI (e.g. Exilus Weapon Adapter).
-          if (!bestMatch && currentRelics.length > 0) {
-            bestMatch = fuzzyMatchReward(res.text, buildGlobalCandidates(), 0.60);
-          }
         }
 
         if (bestMatch) {

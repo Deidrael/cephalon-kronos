@@ -560,9 +560,18 @@ export function fuzzyMatchReward(ocrText, candidates, threshold = 0.5) {
     if (!itemClean) continue;
     const itemWords = itemClean.split(' ');
 
-    // 1. Exact or subset match (high priority)
-    if (ocrClean === itemClean || itemClean.includes(ocrClean) || ocrClean.includes(itemClean)) {
+    // 1. Exact or subset match (high priority). Exact wins immediately;
+    // a subset is recorded but can still be beaten by a stronger candidate
+    // later in the pool.
+    if (ocrClean === itemClean) {
       return item;
+    }
+    if (itemClean.includes(ocrClean) || ocrClean.includes(itemClean)) {
+      if (bestScore < 0.95) {
+        bestScore = 0.95;
+        bestMatch = item;
+      }
+      continue;
     }
 
     // 2. Word-by-word similarity
