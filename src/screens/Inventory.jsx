@@ -12,7 +12,6 @@ import { Search, Filter, ArrowUpDown, ArrowUp, ArrowDown, Check, Box, Zap, Gem, 
 import { PageLayout, Card, Input, Button, Tabs, MonitorState, Tooltip } from '../components/UI';
 import { useMonitoring } from '../contexts/MonitoringContext';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-import ItemDetailPanel from '../components/ItemDetailPanel';
 
 
 
@@ -568,7 +567,7 @@ export default function Inventory() {
     resources: [{ id: 'name', label: t('ui.inventory.sort_name') }, { id: 'quantity', label: t('ui.inventory.sort_count') }],
     ayatan: [{ id: 'name', label: t('ui.inventory.sort_name') }, { id: 'quantity', label: t('ui.inventory.sort_count') }]
   };
-  const { inventoryData, isInventoryLoading, allPrices, isPriceLoading, priceFetchProgress, dropIndex, ExportImages, exportData, cardImagesPath, ExportTextIcons } = useMonitoring();
+  const { inventoryData, isInventoryLoading, allPrices, isPriceLoading, priceFetchProgress, dropIndex, ExportImages, exportData } = useMonitoring();
   const [activeTab, setActiveTab] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilterSortPanel, setShowFilterSortPanel] = useState(false);
@@ -580,7 +579,6 @@ export default function Inventory() {
   const [valueMetric, setValueMetric] = useState('plat');
   const [showFoundry, setShowFoundry] = useState(false);
   const [foundryFilters, setFoundryFilters] = useState({ crafting: true, ready: false, owned: false, unmastered: false });
-  const [selectedItem, setSelectedItem] = useState(null);
   const [framesPath, setFramesPath] = useState('');
   const [uiPath, setUiPath] = useState('');
   const [iconsPath, setIconsPath] = useState('');
@@ -1029,7 +1027,6 @@ export default function Inventory() {
 
 
   return (
-    <>
     <PageLayout
       titleKey="screen.inventory"
       subtitle={t('ui.inventory.subtitle_items', { visible: visibleItems.length, total: filteredItems.length })}
@@ -1303,9 +1300,8 @@ export default function Inventory() {
                       const isUnowned = !item.owned;
                       const isPrimePart = item.category === 'prime_parts';
                       const isModOrResource = ['mods', 'resources', 'arcanes'].includes(item.category);
-                      const hasLoadout = item.loadouts || item.archonShards || item.focusLens;
                       return (
-                        <Card key={item.unique_name + idx} glow={!isUnowned} className={`relative p-0 overflow-hidden flex min-h-40 group transition-all duration-300 ${isUnowned ? 'bg-kronos-panel/10 border-2 border-dashed border-kronos-accent' : 'border-kronos-panel/40'} ${hasLoadout ? 'cursor-pointer hover:border-kronos-accent/50' : ''}`} onClick={hasLoadout ? () => setSelectedItem(item) : undefined}>
+                        <Card key={item.unique_name + idx} glow={!isUnowned} className={`relative p-0 overflow-hidden flex min-h-40 group transition-all duration-300 ${isUnowned ? 'bg-kronos-panel/10 border-2 border-dashed border-kronos-accent' : 'border-kronos-panel/40'}`}>
 
                           {/* Platinum + Ducat prices (prime parts) */}
                           {isPrimePart && (((item._value ?? 0) > 0 || (item._ducats ?? 0) > 0) || (primeViewMode === 'parts' && isPriceLoading)) &&
@@ -1569,18 +1565,7 @@ export default function Inventory() {
         {visibleCount < filteredItems.length && <div className="flex justify-center py-8"><Button onClick={() => setVisibleCount((prev) => prev + ITEMS_PER_PAGE)}>{t('ui.inventory.load_more_items')}</Button></div>}
       </div>
       <FoundryPanel isOpen={showFoundry} onClose={() => setShowFoundry(false)} inventoryData={inventoryData} foundryFilters={foundryFilters} setFoundryFilters={setFoundryFilters} />
-    </PageLayout>
-    <ItemDetailPanel
-      item={selectedItem}
-      isOpen={!!selectedItem}
-      onClose={() => setSelectedItem(null)}
-      framesPath={framesPath}
-      iconsPath={iconsPath}
-      uiPath={uiPath}
-      cardImagesPath={cardImagesPath}
-      exportTextIcons={ExportTextIcons}
-    />
-    </>);
+    </PageLayout>);
 
 }
 
