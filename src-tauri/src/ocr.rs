@@ -1595,7 +1595,12 @@ fn clean_ocr_output(raw: &str) -> String {
         let mut found_loading = false;
         for (_i, h) in handles.into_iter().enumerate() {
             if let Ok(Some((slot, text))) = h.join() {
-                if text.contains("LOADING") { found_loading = true; }
+                // OCR can emit truncated or mixed-case variants such as
+                // "Loading", "[ oading", or "oading". "oading" is a substring
+                // of all of these once lowercased.
+                if text.to_ascii_lowercase().contains("oading") {
+                    found_loading = true;
+                }
                 slot_results.push(OcrSlotResult { slot, text });
             }
         }
