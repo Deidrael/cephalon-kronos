@@ -18,11 +18,11 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useUi } from '../contexts/UiContext'
 import { resolveGameTerm } from '../lib/gameTerm'
-import { Search, AlertCircle, Users, Zap, TrendingUp, ChevronUp, ChevronDown } from 'lucide-react';
+import { Search, AlertCircle, Users, Zap, TrendingUp, ChevronUp, ChevronDown, Check, Circle } from 'lucide-react';
 import { PageLayout, Input, Card, Tabs, MonitorState } from '../components/UI';
 import { useMonitoring } from '../contexts/MonitoringContext';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-import { getRelicEV } from '../lib/relicParser';
+import { getRelicEV, getRewardInventoryContext } from '../lib/relicParser';
 
 const ERA_ORDER = ['Lith', 'Meso', 'Neo', 'Axi', 'Requiem', 'Omnia'];
 const QUALITY_ORDER = ['Intact', 'Exceptional', 'Flawless', 'Radiant'];
@@ -36,7 +36,7 @@ const REFINEMENT_LABELS = {
 
 export default function Relics() {
   const { t, locale } = useUi()
-  const { inventoryData, isInventoryLoading, allPrices, isPriceLoading, priceFetchProgress } = useMonitoring();
+  const { inventoryData, exportData, isInventoryLoading, allPrices, isPriceLoading, priceFetchProgress } = useMonitoring();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeEra, setActiveEra] = useState('All');
   const [activeQuality, setActiveQuality] = useState('All');
@@ -58,6 +58,18 @@ export default function Relics() {
   useEffect(() => {invoke('get_icons_path').then((p) => setIconsPath(p)).catch(() => {});}, []);
 
   const relics = inventoryData?.relics ?? [];
+
+  const rewardContexts = useMemo(() => {
+    const contexts = new Map();
+    if (!inventoryData || !exportData) return contexts;
+    for (const relic of inventoryData.relics ?? []) {
+      for (const reward of relic.rewards ?? []) {
+        if (!reward.uniqueName || contexts.has(reward.uniqueName)) continue;
+        contexts.set(reward.uniqueName, getRewardInventoryContext(reward.uniqueName, inventoryData, exportData, locale));
+      }
+    }
+    return contexts;
+  }, [inventoryData, exportData, locale]);
 
   const baseFiltered = relics.filter((r) => {
     const matchEra = activeEra === 'All' || r.era === activeEra;
@@ -85,7 +97,8 @@ export default function Relics() {
     const enriched = baseFiltered.map((relic) => {
       const sortedRewards = [...(relic.rewards || [])].sort((a, b) => a.tier - b.tier).map((r) => ({
         ...r,
-        plat: allPrices[r.uniqueName] ?? 0
+        plat: allPrices[r.uniqueName] ?? 0,
+        inventory: rewardContexts.get(r.uniqueName) ?? null
       }));
 
       const evRefinement = evRefinementOverride;
@@ -137,7 +150,7 @@ export default function Relics() {
       const orderLabel = sortOrder === 'desc' ? t('relics.sort_desc') : t('relics.sort_asc');
       return { [`${t('relics.sorting_by', { label: sortLabel, order: orderLabel })}`]: enriched };
     }
-  }, [baseFiltered, sortMode, allPrices, squadSize, evRefinementOverride, activeQuality]);
+  }, [baseFiltered, sortMode, allPrices, squadSize, evRefinementOverride, activeQuality, rewardContexts]);
 
   const totalFilteredGroups = baseFiltered.length;
   const totalFilteredItems = baseFiltered.reduce((s, r) => s + Object.values(r.refinements || {}).reduce((a, b) => a + b, 0), 0);
@@ -382,9 +395,30 @@ export default function Relics() {
                             const isMatch = searchWords.length > 0 && searchWords.every((word) => rewardLower.includes(word) || cleanReward.includes(word));
                             const rarityColor = reward.rarity === 'COMMON' ? 'text-gray-400/80' : reward.rarity === 'UNCOMMON' ? 'text-white/90' : 'text-orange-400';
                             const plat = reward.plat;
+                            const ctx = reward.inventory;
+                            const isMastered = ctx?.isMastered === true;
+                            const ownedPart = ctx?.subcomponents?.find((c) => c.isDroppedReward);
+                            const partSatisfied = !!ownedPart && ownedPart.need > 0 && ownedPart.have >= ownedPart.need;
+                            const blueprintSatisfied = !ctx?.isForma && (ctx?.stock ?? 0) >= 1 && (reward.name ?? '').toLowerCase().endsWith('blueprint');
+                            const isSatisfied = !isMastered && (partSatisfied || blueprintSatisfied);
+                            const satisfiedLabel = partSatisfied
+                              ? `${t('ui.inventory.badge_owned')} ${ownedPart.have}/${ownedPart.need}`
+                              : t('ui.inventory.badge_owned');
                             return (
                               <div key={ridx} className="flex items-center justify-between gap-2 min-w-0">
                                     <p className={`text-[10px] font-bold leading-tight truncate uppercase ${rarityColor} group-hover:brightness-110 transition-all flex-1`}>
+                                      <span
+                                        className="inline-flex mr-1 align-[-2px]"
+                                        title={isMastered
+                                          ? t('ui.comp.mastered')
+                                          : isSatisfied ? satisfiedLabel : t('ui.inventory.badge_unmastered')}
+                                      >
+                                        {isMastered
+                                          ? <Check size={12} className="text-green-500" />
+                                          : isSatisfied
+                                            ? <Circle size={12} className="text-green-500 fill-green-500" />
+                                            : <Circle size={12} className="text-kronos-dim/60" />}
+                                      </span>
                                       {isMatch && <span className="text-kronos-accent mr-0.5">[</span>}
                                       {reward.name}
                                       {isMatch && <span className="text-kronos-accent ml-0.5">]</span>}
