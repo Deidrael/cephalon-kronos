@@ -275,10 +275,10 @@ fn hyprland_monitor_geometry(monitor: &Monitor) -> Option<(i32, i32, u32, u32)> 
     ))
 }
 
-/// Capture only the icon strip using grim's global geometry. Any mismatch or
-/// failure returns None so the caller falls back to the full-frame capture.
+/// Capture a monitor-local rectangle using grim's global geometry. Any mismatch
+/// or failure returns None so the caller falls back to the full-frame capture.
 #[cfg(target_os = "linux")]
-fn capture_icon_strip_fast(
+fn capture_region_fast(
     app: &AppHandle,
     monitor: &Monitor,
     rect: (u32, u32, u32, u32),
@@ -297,12 +297,12 @@ fn capture_icon_strip_fast(
 
     let img = image::load_from_memory(&out.stdout).ok()?.to_rgba8();
     if img.width() != sw || img.height() != sh || !is_valid_capture(&img) {
-        elog!("[OCR] fast strip rejected: got {}x{}, expected {}x{}",
+        elog!("[OCR] fast region rejected: got {}x{}, expected {}x{}",
             img.width(), img.height(), sw, sh);
         return None;
     }
     crate::logger::log_to_disk(app,
-        &format!("[OCR] Fast strip capture {}x{} @ {}", sw, sh, geometry));
+        &format!("[OCR] Fast region capture {}x{} @ {}", sw, sh, geometry));
     Some(img)
 }
 
@@ -826,13 +826,25 @@ fn get_requiem_rect(slot_idx: usize, squad_size: usize, active_scale: f64) -> (u
 }
 
 
-pub fn run_ocr_pipeline_with_size(
+/// A captured image plus the monitor-space origin it was cropped from.
+/// Slot coordinates are computed in monitor space, then translated into
+/// image-local crop coordinates.
+#[derive(Clone)]
+struct OcrCapture {
+    image: DynamicImage,
+    origin_x: u32,
+    origin_y: u32,
+    monitor_w: u32,
+    monitor_h: u32,
+}
+
+fn run_ocr_pipeline_with_size(
     app: AppHandle,
     squad_size: usize,
     is_debug: bool,
-    captured_image: Option<DynamicImage>,
+    capture: Option<OcrCapture>,
 ) {
-    run_ocr_internal(app, squad_size, is_debug, captured_image);
+    run_ocr_internal(app, squad_size, is_debug, capture);
 }
 
 // ─── Template-based rarity icon detection ─────────────────────────────────────
@@ -1085,16 +1097,65 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             let strip_w = (scaled_strip_w * sx_eff).max(1.0) as u32;
             let strip_h = (scaled_strip_h * sy).max(1.0) as u32;
 
-            // Fast path: ask grim for only the icon strip. Fall back to the
-            // full-frame capture (with a software crop) on Wayland without
-            // Hyprland, on X11, or if the strip geometry fails validation.
-            // A successful icon match only reuses a full frame on the fallback
-            // path; the fast path lets the OCR pass take its own full capture.
-            let (strip, reused_screen): (image::RgbImage, Option<image::RgbaImage>) =
-                if let Some(fast) = capture_icon_strip_fast(
-                    &app, &monitor, (strip_x, strip_y, strip_w, strip_h)
-                ) {
-                    (DynamicImage::ImageRgba8(fast).to_rgb8(), None)
+            // One horizontal reward band covers both the rarity icons (NCC)
+            // and the reward-name boxes (OCR). Capture it once with grim and
+            // reuse it for both stages. Fall back to a full-frame capture on
+            // Wayland without Hyprland, on X11, or if the band is rejected.
+            let mut band_min_y = strip_y;
+            let mut band_max_y = strip_y + strip_h;
+            let to_screen = |fx: u32, fy: u32, fw: u32, fh: u32| -> (u32, u32, u32, u32) {
+                (
+                    (x_off + fx as f64 * sx_eff).round() as u32,
+                    (fy as f64 * sy).round() as u32,
+                    (fw as f64 * sx_eff).round() as u32,
+                    (fh as f64 * sy).round() as u32,
+                )
+            };
+            for size in [2usize, 3, 4] {
+                for (fx, fy, fw, fh) in get_slot_rects(size, active_scale) {
+                    let (_, y, _, h) = to_screen(fx, fy, fw, fh);
+                    band_min_y = band_min_y.min(y);
+                    band_max_y = band_max_y.max(y + h);
+                }
+                for slot_idx in 0..size {
+                    let (fx, fy, fw, fh) = get_requiem_rect(slot_idx, size, active_scale);
+                    let (_, y, _, h) = to_screen(fx, fy, fw, fh);
+                    band_min_y = band_min_y.min(y);
+                    band_max_y = band_max_y.max(y + h);
+                }
+            }
+            let margin = 24u32;
+            let band_y = band_min_y.saturating_sub(margin);
+            let band_h = band_max_y
+                .saturating_add(margin)
+                .min(sh as u32)
+                .saturating_sub(band_y)
+                .max(1);
+
+            let fast_band = capture_region_fast(
+                &app, &monitor, (0, band_y, sw as u32, band_h)
+            ).and_then(|band| {
+                let local_y = strip_y.checked_sub(band_y)?;
+                if local_y + strip_h > band_h || strip_x + strip_w > band.width() {
+                    return None;
+                }
+                let band_rgb = DynamicImage::ImageRgba8(band.clone()).to_rgb8();
+                let strip = image::imageops::crop_imm(
+                    &band_rgb, strip_x, local_y, strip_w, strip_h
+                ).to_image();
+                let capture = OcrCapture {
+                    image: DynamicImage::ImageRgba8(band),
+                    origin_x: 0,
+                    origin_y: band_y,
+                    monitor_w: sw as u32,
+                    monitor_h: sh as u32,
+                };
+                Some((strip, Some(capture)))
+            });
+
+            let (strip, reused_capture): (image::RgbImage, Option<OcrCapture>) =
+                if let Some(fast) = fast_band {
+                    fast
                 } else {
                     let screen = match capture_monitor_image(&app, &monitor) {
                         Ok(s) => s,
@@ -1116,7 +1177,14 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
                     let cropped = image::imageops::crop_imm(
                         &rgb_full, strip_x, strip_y, strip_w, strip_h
                     ).to_image();
-                    (cropped, Some(screen))
+                    let capture = OcrCapture {
+                        image: DynamicImage::ImageRgba8(screen),
+                        origin_x: 0,
+                        origin_y: 0,
+                        monitor_w: sw as u32,
+                        monitor_h: sh as u32,
+                    };
+                    (cropped, Some(capture))
                 };
 
             // ── Scale templates to current resolution + UI scale (cached) ─────
@@ -1260,26 +1328,26 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             ).unwrap_or_default();
             app.emit("fissure-relic-phase", &event_payload).unwrap_or_default();
 
-            // Reuse the full frame when the fallback path captured one;
-            // the fast strip path lets OCR take its own full capture.
+            // Both the fast band and the fallback full frame are passed
+            // through with their monitor-space origin so OCR crops correctly.
             run_ocr_pipeline_with_size(
                 app,
                 deduced_size,
                 manual,
-                reused_screen.map(DynamicImage::ImageRgba8),
+                reused_capture,
             );
             return;
         }
     });
 }
 
-fn run_ocr_internal(app: AppHandle, squad_size: usize, is_debug: bool, captured_image: Option<DynamicImage>) {
+fn run_ocr_internal(app: AppHandle, squad_size: usize, is_debug: bool, capture: Option<OcrCapture>) {
     let game_locale = crate::load_settings_sync()
         .get("gameLocale")
         .and_then(|v| v.as_str())
         .unwrap_or("en")
         .to_string();
-    run_ocr_with_retry(app, squad_size, is_debug, captured_image, 0, game_locale);
+    run_ocr_with_retry(app, squad_size, is_debug, capture, 0, game_locale);
 }
 
 /// Advanced preprocessing using contrast normalization + edge enhancement.
@@ -1359,15 +1427,22 @@ fn apply_ocr_preprocessing(slot_crop: &DynamicImage, _debug_slot: Option<usize>)
     binary
 }
 
-fn run_ocr_with_retry(app: AppHandle, squad_size: usize, is_debug: bool, captured_image: Option<DynamicImage>, attempt: u8, game_locale: String) {
+fn run_ocr_with_retry(app: AppHandle, squad_size: usize, is_debug: bool, capture: Option<OcrCapture>, attempt: u8, game_locale: String) {
     let app_c = app.clone();
     std::thread::spawn(move || {
         let start_time = std::time::Instant::now();
-        let dynamic_image = if let Some(img) = captured_image.clone() { img } else {
+        let capture = if let Some(cap) = capture { cap } else {
             let Some(monitor) = get_target_monitor(&app_c) else { return; };
             let Ok(image) = capture_monitor_image(&app_c, &monitor) else { return; };
-            DynamicImage::ImageRgba8(image)
+            OcrCapture {
+                image: DynamicImage::ImageRgba8(image.clone()),
+                origin_x: 0,
+                origin_y: 0,
+                monitor_w: image.width(),
+                monitor_h: image.height(),
+            }
         };
+        let dynamic_image = capture.image.clone();
         
         ocr_log!(&app_c, "[OCR] Starting contrast normalization...");
 
@@ -1397,8 +1472,9 @@ fn run_ocr_with_retry(app: AppHandle, squad_size: usize, is_debug: bool, capture
         
         ocr_log!(&app_c, "[OCR] Total regions to scan: {}", raw_coords.len());
         
-        let sw = dynamic_image.width() as f64;
-        let sh = dynamic_image.height() as f64;
+        // Coordinates are defined in monitor space, not capture-image space.
+        let sw = capture.monitor_w as f64;
+        let sh = capture.monitor_h as f64;
         let sx = sw / 1920.0;
         let sy = sh / 1080.0;
         let sx_eff = sx.min(sy);
@@ -1406,8 +1482,8 @@ fn run_ocr_with_retry(app: AppHandle, squad_size: usize, is_debug: bool, capture
         
         let mut coords = Vec::new();
         for (fx, fy, fw, fh) in raw_coords {
-            let s_fx = (x_off + fx as f64 * sx_eff).round() as u32;
-            let s_fy = (fy as f64 * sy).round() as u32;
+            let s_fx = (x_off + fx as f64 * sx_eff).round() as i64 - capture.origin_x as i64;
+            let s_fy = (fy as f64 * sy).round() as i64 - capture.origin_y as i64;
             let s_fw = (fw as f64 * sx_eff).round() as u32;
             let s_fh = (fh as f64 * sy).round() as u32;
             coords.push((s_fx, s_fy, s_fw, s_fh));
@@ -1415,8 +1491,10 @@ fn run_ocr_with_retry(app: AppHandle, squad_size: usize, is_debug: bool, capture
         let mut handles = Vec::new();
 
         for (i, (fx, fy, fw, fh)) in coords.iter().enumerate() {
-            if *fx + *fw > dynamic_image.width() || *fy + *fh > dynamic_image.height() { continue; }
-            let slot_crop = dynamic_image.crop_imm(*fx, *fy, *fw, *fh);
+            if *fx < 0 || *fy < 0 { continue; }
+            let (fx, fy) = (*fx as u32, *fy as u32);
+            if fx + *fw > dynamic_image.width() || fy + *fh > dynamic_image.height() { continue; }
+            let slot_crop = dynamic_image.crop_imm(fx, fy, *fw, *fh);
             
             let app_for_thread = app_c.clone();
             let slot_idx = i;

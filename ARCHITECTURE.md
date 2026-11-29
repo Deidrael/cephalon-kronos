@@ -691,6 +691,13 @@ OCR regions at 0.5 scale:
 All positions are dynamically scaled by `active_scale` (from `USER_UI_SCALE`),
 screen width (`sx`), and screen height (`sy`) at scan time.
 
+On Hyprland/Wayland, slot detection and OCR share a single `grim -g` capture of
+a horizontal reward band whose bounds are the union of the NCC icon strip, all
+reward-text rects, and all Requiem rects (plus a small margin). OCR coordinates
+are computed in monitor space and translated by the band origin before cropping.
+On X11 or non-Hyprland Wayland, the code falls back to one full-frame capture
+and crops locally.
+
 **6. Reward Screen Closure**
 Trigger: `ProjectionRewardChoice.lua: Relic reward screen shut down`
 Cleanup and state reset.
