@@ -55,14 +55,16 @@ fn ocr_card_image(
     let sh = full.height() as f64;
     let sx = sw / 1920.0;
     let sy = sh / 1080.0;
+    let sx_eff = sx.min(sy);
+    let x_off = (sw - 1920.0 * sx_eff) / 2.0;
     let scale = USER_UI_SCALE.load(Ordering::SeqCst) as f64 / 100.0;
 
     let (bx, by, bw, bh) = position.bounds_1080p();
     let box_cx = bx + bw / 2.0;
     let box_cy = by + bh / 2.0;
-    let scaled_cx = (960.0 + (box_cx - 960.0) * scale) * sx;
+    let scaled_cx = x_off + (960.0 + (box_cx - 960.0) * scale) * sx_eff;
     let scaled_cy = (540.0 + (box_cy - 540.0) * scale) * sy;
-    let scaled_w = bw * scale * sx;
+    let scaled_w = bw * scale * sx_eff;
     let scaled_h = bh * scale * sy;
     let cx = (scaled_cx - scaled_w / 2.0).round() as u32;
     let cy = (scaled_cy - scaled_h / 2.0).round() as u32;
@@ -201,29 +203,143 @@ fn is_valid_capture(img: &image::RgbaImage) -> bool {
     img.pixels().step_by(997).any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0)
 }
 
+/// Resolve the Hyprland output name for a monitor by matching its dimensions.
+/// Tauri can report a secondary monitor's origin as (0,0) on Wayland, so
+/// geometry-based grim capture (`-g WxH+X+Y`) fails or grabs the wrong output.
+#[cfg(target_os = "linux")]
+fn hyprland_output_name(w: u32, h: u32) -> Option<String> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return None;
+    }
+    let out = Command::new("hyprctl")
+        .args(["monitors", "-j"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let monitors: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let names: Vec<String> = monitors
+        .as_array()?
+        .iter()
+        .filter(|m| {
+            m.get("width").and_then(|v| v.as_u64()) == Some(w as u64)
+                && m.get("height").and_then(|v| v.as_u64()) == Some(h as u64)
+        })
+        .filter_map(|m| m.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+    if names.len() == 1 {
+        Some(names[0].clone())
+    } else {
+        None
+    }
+}
+
+/// Resolve a monitor's position in the compositor's global coordinate space.
+/// `grim -g` expects these coordinates, and Hyprland reports them authoritatively
+/// (xcap/Tauri can report a secondary monitor as (0,0) on Wayland).
+#[cfg(target_os = "linux")]
+fn hyprland_monitor_geometry(monitor: &Monitor) -> Option<(i32, i32, u32, u32)> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return None;
+    }
+    let out = Command::new("hyprctl").args(["monitors", "-j"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let monitors: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let entries = monitors.as_array()?;
+
+    // Prefer an exact name match; dimensions are only a fallback and must be
+    // unique (dual monitors commonly share a resolution).
+    let wanted_name = monitor.name().ok()?;
+    let found = entries
+        .iter()
+        .find(|m| m.get("name").and_then(|v| v.as_str()) == Some(wanted_name.as_str()))
+        .cloned()
+        .or_else(|| {
+            let w = monitor.width().ok()?;
+            let h = monitor.height().ok()?;
+            let matches: Vec<_> = entries.iter().filter(|m| {
+                m.get("width").and_then(|v| v.as_u64()) == Some(w as u64)
+                    && m.get("height").and_then(|v| v.as_u64()) == Some(h as u64)
+            }).collect();
+            if matches.len() == 1 { Some(matches[0].clone()) } else { None }
+        })?;
+
+    Some((
+        found.get("x")?.as_i64()? as i32,
+        found.get("y")?.as_i64()? as i32,
+        found.get("width")?.as_u64()? as u32,
+        found.get("height")?.as_u64()? as u32,
+    ))
+}
+
+/// Capture only the icon strip using grim's global geometry. Any mismatch or
+/// failure returns None so the caller falls back to the full-frame capture.
+#[cfg(target_os = "linux")]
+fn capture_icon_strip_fast(
+    app: &AppHandle,
+    monitor: &Monitor,
+    rect: (u32, u32, u32, u32),
+) -> Option<image::RgbaImage> {
+    let (mx, my, mw, mh) = hyprland_monitor_geometry(monitor)?;
+    let (sx, sy, sw, sh) = rect;
+    if sw == 0 || sh == 0 || sx + sw > mw || sy + sh > mh {
+        return None;
+    }
+
+    let geometry = format!("{},{} {}x{}", mx + sx as i32, my + sy as i32, sw, sh);
+    let out = Command::new("grim").args(["-g", &geometry, "-"]).output().ok()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return None;
+    }
+
+    let img = image::load_from_memory(&out.stdout).ok()?.to_rgba8();
+    if img.width() != sw || img.height() != sh || !is_valid_capture(&img) {
+        elog!("[OCR] fast strip rejected: got {}x{}, expected {}x{}",
+            img.width(), img.height(), sw, sh);
+        return None;
+    }
+    crate::logger::log_to_disk(app,
+        &format!("[OCR] Fast strip capture {}x{} @ {}", sw, sh, geometry));
+    Some(img)
+}
+
 #[cfg(target_os = "linux")]
 fn try_grim(app: &AppHandle, monitor: &Monitor) -> Option<image::RgbaImage> {
+    fn capture(args: &[&str]) -> Option<Vec<u8>> {
+        let out = Command::new("grim").args(args).output().ok()?;
+        if out.status.success() && !out.stdout.is_empty() {
+            Some(out.stdout)
+        } else {
+            None
+        }
+    }
+
     let m_x = monitor.x().ok()?;
     let m_y = monitor.y().ok()?;
     let m_w = monitor.width().ok()?;
     let m_h = monitor.height().ok()?;
 
-    let tmp = std::env::temp_dir().join("kronos_grim_capture.png");
-    let path = tmp.to_string_lossy().to_string();
-    let geom = format!("{}x{}+{}+{}", m_w, m_h, m_x, m_y);
-    let ok = Command::new("grim")
-        .args(["-g", &geom, &path])
-        .status()
-        .ok()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    // Prefer grim's output-name mode: it captures the correct monitor even
+    // when Tauri reports an incorrect origin for it.  Write to stdout so
+    // concurrent captures can never corrupt each other's temp file.
+    let bytes = hyprland_output_name(m_w, m_h).and_then(|name| {
+        elog!("[OCR] grim: using output {}", name);
+        capture(&["-o", &name, "-"])
+    });
 
-    if !ok {
-        elog!("[OCR] grim fallback failed (not installed or wlr-screencopy unavailable)");
-        return None;
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    let result = match image::open(&path) {
+    let bytes = match bytes {
+        Some(b) => b,
+        None => {
+            let geom = format!("{}x{}+{}+{}", m_w, m_h, m_x, m_y);
+            elog!("[OCR] grim: output mode unavailable, trying geometry {}", geom);
+            capture(&["-g", &geom, "-"])?
+        }
+    };
+
+    match image::load_from_memory(&bytes) {
         Ok(img) => {
             crate::logger::log_to_disk(app, "[OCR] Capture via grim fallback");
             Some(img.to_rgba8())
@@ -233,9 +349,7 @@ fn try_grim(app: &AppHandle, monitor: &Monitor) -> Option<image::RgbaImage> {
             crate::logger::log_to_disk(app, &format!("[OCR] grim capture load failed: {}", e));
             None
         }
-    };
-    let _ = std::fs::remove_file(&path);
-    result
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -676,6 +790,11 @@ fn get_requiem_rects(squad_size: usize) -> Vec<(u32, u32, u32, u32)> {
             (918, 302, 85, 85),  // slot 1
             (1163, 302, 85, 85), // slot 2
         ],
+        // 2-player slots share the inner 4-player icon positions (X 838 / 1080).
+        2 => vec![
+            (811, 315, 55, 55),  // slot 0
+            (1053, 315, 55, 55), // slot 1
+        ],
         _ => vec![],
     }
 }
@@ -707,8 +826,13 @@ fn get_requiem_rect(slot_idx: usize, squad_size: usize, active_scale: f64) -> (u
 }
 
 
-pub fn run_ocr_pipeline_with_size(app: AppHandle, squad_size: usize, is_debug: bool) {
-    run_ocr_internal(app, squad_size, is_debug, None);
+pub fn run_ocr_pipeline_with_size(
+    app: AppHandle,
+    squad_size: usize,
+    is_debug: bool,
+    captured_image: Option<DynamicImage>,
+) {
+    run_ocr_internal(app, squad_size, is_debug, captured_image);
 }
 
 // ─── Template-based rarity icon detection ─────────────────────────────────────
@@ -934,18 +1058,13 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             // ── Screen capture ─────────────────────────────────────────────────
             let Some(monitor) = get_target_monitor(&app) else { continue; };
 
-            let screen = match capture_monitor_image(&app, &monitor) {
-                Ok(s) => s,
-                Err(e) => {
-                    ocr_log!(&app, "[OCR] Capture failed (attempt {}): {}", attempt, e);
-                    continue;
-                }
-            };
-
-            let sw = screen.width()  as f64;
-            let sh = screen.height() as f64;
+            let sw = monitor.width().unwrap_or(0) as f64;
+            let sh = monitor.height().unwrap_or(0) as f64;
+            if sw < 1.0 || sh < 1.0 { continue; }
             let sx = sw / 1920.0;
             let sy = sh / 1080.0;
+            let sx_eff = sx.min(sy);
+            let x_off = (sw - 1920.0 * sx_eff) / 2.0;
             let active_scale = USER_UI_SCALE.load(Ordering::SeqCst) as f64 / 100.0;
 
             // ── Strip crop (adjusted for resolution and active UI scale using centered scaling) ─────
@@ -961,29 +1080,55 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             let scaled_strip_x = scaled_strip_cx - scaled_strip_w / 2.0;
             let scaled_strip_y = scaled_strip_cy - scaled_strip_h / 2.0;
 
-            let strip_x = (scaled_strip_x * sx) as u32;
+            let strip_x = (x_off + scaled_strip_x * sx_eff) as u32;
             let strip_y = (scaled_strip_y * sy) as u32;
-            let strip_w = (scaled_strip_w * sx).max(1.0) as u32;
+            let strip_w = (scaled_strip_w * sx_eff).max(1.0) as u32;
             let strip_h = (scaled_strip_h * sy).max(1.0) as u32;
 
-            let rgb_full = DynamicImage::ImageRgba8(screen).to_rgb8();
-            if strip_x + strip_w > rgb_full.width() || strip_y + strip_h > rgb_full.height() {
-                continue;
-            }
-            let strip = image::imageops::crop_imm(
-                &rgb_full, strip_x, strip_y, strip_w, strip_h
-            ).to_image();
+            // Fast path: ask grim for only the icon strip. Fall back to the
+            // full-frame capture (with a software crop) on Wayland without
+            // Hyprland, on X11, or if the strip geometry fails validation.
+            // A successful icon match only reuses a full frame on the fallback
+            // path; the fast path lets the OCR pass take its own full capture.
+            let (strip, reused_screen): (image::RgbImage, Option<image::RgbaImage>) =
+                if let Some(fast) = capture_icon_strip_fast(
+                    &app, &monitor, (strip_x, strip_y, strip_w, strip_h)
+                ) {
+                    (DynamicImage::ImageRgba8(fast).to_rgb8(), None)
+                } else {
+                    let screen = match capture_monitor_image(&app, &monitor) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            ocr_log!(&app, "[OCR] Capture failed (attempt {}): {}", attempt, e);
+                            continue;
+                        }
+                    };
+                    if screen.width() as f64 != sw || screen.height() as f64 != sh {
+                        ocr_log!(&app,
+                            "[OCR] Full capture size mismatch ({}x{} vs {}x{}), skipping attempt",
+                            screen.width(), screen.height(), sw as u32, sh as u32);
+                        continue;
+                    }
+                    let rgb_full = DynamicImage::ImageRgba8(screen.clone()).to_rgb8();
+                    if strip_x + strip_w > rgb_full.width() || strip_y + strip_h > rgb_full.height() {
+                        continue;
+                    }
+                    let cropped = image::imageops::crop_imm(
+                        &rgb_full, strip_x, strip_y, strip_w, strip_h
+                    ).to_image();
+                    (cropped, Some(screen))
+                };
 
             // ── Scale templates to current resolution + UI scale (cached) ─────
             let scale_changed = (active_scale - cached_scale).abs() > f64::EPSILON
-                || (sx - cached_sx).abs() > f64::EPSILON
+                || (sx_eff - cached_sx).abs() > f64::EPSILON
                 || (sy - cached_sy).abs() > f64::EPSILON;
             if scale_changed {
                 cached_scale = active_scale;
-                cached_sx = sx;
+                cached_sx = sx_eff;
                 cached_sy = sy;
                 scaled_templates = templates.iter().filter_map(|tmpl| {
-                    let tw = ((tmpl.width()  as f64 * sx * active_scale).round() as u32).max(1);
+                    let tw = ((tmpl.width()  as f64 * sx_eff * active_scale).round() as u32).max(1);
                     let th = ((tmpl.height() as f64 * sy * active_scale).round() as u32).max(1);
                     if tw > strip_w || th > strip_h { return None; }
                     let scaled = image::imageops::resize(
@@ -1005,7 +1150,7 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             for (i, &cx_1080p) in CENTERS_1080P.iter().enumerate() {
                 // Scale the horizontal center towards screen center (960) by active_scale
                 let scaled_cx = 960.0 + (cx_1080p as f64 - 960.0) * active_scale;
-                let abs_x = (scaled_cx * sx).round() as i32;
+                let abs_x = (x_off + scaled_cx * sx_eff).round() as i32;
                 let strip_cx = abs_x - strip_x as i32;
 
                 // Save individual debug crops for manual scans
@@ -1115,7 +1260,14 @@ pub fn detect_slot_count_from_icons(app: AppHandle, manual: bool) {
             ).unwrap_or_default();
             app.emit("fissure-relic-phase", &event_payload).unwrap_or_default();
 
-            run_ocr_pipeline_with_size(app, deduced_size, manual);
+            // Reuse the full frame when the fallback path captured one;
+            // the fast strip path lets OCR take its own full capture.
+            run_ocr_pipeline_with_size(
+                app,
+                deduced_size,
+                manual,
+                reused_screen.map(DynamicImage::ImageRgba8),
+            );
             return;
         }
     });
@@ -1249,12 +1401,14 @@ fn run_ocr_with_retry(app: AppHandle, squad_size: usize, is_debug: bool, capture
         let sh = dynamic_image.height() as f64;
         let sx = sw / 1920.0;
         let sy = sh / 1080.0;
+        let sx_eff = sx.min(sy);
+        let x_off = (sw - 1920.0 * sx_eff) / 2.0;
         
         let mut coords = Vec::new();
         for (fx, fy, fw, fh) in raw_coords {
-            let s_fx = (fx as f64 * sx).round() as u32;
+            let s_fx = (x_off + fx as f64 * sx_eff).round() as u32;
             let s_fy = (fy as f64 * sy).round() as u32;
-            let s_fw = (fw as f64 * sx).round() as u32;
+            let s_fw = (fw as f64 * sx_eff).round() as u32;
             let s_fh = (fh as f64 * sy).round() as u32;
             coords.push((s_fx, s_fy, s_fw, s_fh));
         }
@@ -1371,7 +1525,9 @@ fn clean_ocr_output(raw: &str) -> String {
         if found_loading && attempt < 1 {
             ocr_log!(&app_c, "[OCR] [Attempt {}] LOADING detected, retrying in 500ms...", attempt + 1);
             std::thread::sleep(std::time::Duration::from_millis(500));
-            run_ocr_with_retry(app_c, squad_size, is_debug, captured_image, attempt + 1, game_locale.clone());
+            // A reused icon frame can still contain "LOADING"; the retry needs
+            // a fresh capture rather than OCRing the same pixels again.
+            run_ocr_with_retry(app_c, squad_size, is_debug, None, attempt + 1, game_locale.clone());
             return;
         }
 
@@ -1417,11 +1573,13 @@ pub async fn save_debug_screenshot(app: AppHandle) -> Result<String, String> {
     let sh = dynamic_image.height() as f64;
     let sx = sw / 1920.0;
     let sy = sh / 1080.0;
+    let sx_eff = sx.min(sy);
+    let x_off = (sw - 1920.0 * sx_eff) / 2.0;
 
     for (i, &(bx, by, bw, bh)) in rects.iter().enumerate() {
-        let s_bx = (bx as f64 * sx).round() as u32;
+        let s_bx = (x_off + bx as f64 * sx_eff).round() as u32;
         let s_by = (by as f64 * sy).round() as u32;
-        let s_bw = (bw as f64 * sx).round() as u32;
+        let s_bw = (bw as f64 * sx_eff).round() as u32;
         let s_bh = (bh as f64 * sy).round() as u32;
 
         let crop = dynamic_image.crop_imm(s_bx, s_by, s_bw, s_bh);

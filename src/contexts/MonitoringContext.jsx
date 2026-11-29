@@ -940,7 +940,17 @@ export function MonitoringProvider({ children }) {
       const slotPromises = slot_results.map(async (res) => {
         if (!res.text || res.text.length < 3) return null;
 
-        // Build candidate pool (squad relics if available, else global)
+        // Global relic rewards are used when no squad relics are cached, and as
+        // a fallback because the cached relic pool can be stale/incomplete.
+        const buildGlobalCandidates = () => (globalRewardPool || []).filter(item => {
+          if (!item || !item.name) return false;
+          const n = item.name.toUpperCase();
+          return n.includes('PRIME') || n.includes('BLUEPRINT') || n === 'FORMA BLUEPRINT' ||
+            n.includes('SLIVER') || n.includes('FRAGMENT') || n.includes('AYATAN') ||
+            n.includes('STAR') || n.includes('REQUIEM') || n.includes('ADAPTER');
+        });
+
+        // Build candidate pool from cached squad relics when available
         let candidates = [];
         const currentRelics = fissureStateRef.current.squad_relics || [];
         if (currentRelics.length > 0) {
@@ -964,14 +974,7 @@ export function MonitoringProvider({ children }) {
             }
           }
         } else {
-          // Only keep items that can actually appear in relic reward UI
-          candidates = (globalRewardPool || []).filter(item => {
-            if (!item || !item.name) return false;
-            const n = item.name.toUpperCase();
-            return n.includes('PRIME') || n.includes('BLUEPRINT') || n === 'FORMA BLUEPRINT' ||
-              n.includes('SLIVER') || n.includes('FRAGMENT') || n.includes('AYATAN') ||
-              n.includes('STAR') || n.includes('REQUIEM') || n.includes('ADAPTER');
-          });
+          candidates = buildGlobalCandidates();
         }
 
         const isRequiem = res.text.startsWith('Requiem ');
@@ -982,6 +985,11 @@ export function MonitoringProvider({ children }) {
           bestMatch = { uniqueName: modName, name: modName, ducats: 0, isRequiem: true };
         } else {
           bestMatch = fuzzyMatchReward(res.text, candidates, 0.60);
+          // Squad relic cache may be stale or miss non-relic drops that still
+          // appear in the reward UI (e.g. Exilus Weapon Adapter).
+          if (!bestMatch && currentRelics.length > 0) {
+            bestMatch = fuzzyMatchReward(res.text, buildGlobalCandidates(), 0.60);
+          }
         }
 
         if (bestMatch) {

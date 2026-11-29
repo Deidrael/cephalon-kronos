@@ -657,6 +657,13 @@ Requiem Mod Rects (3 slots) at 1.0 scale:
 | 2 | (918, 302, 85, 85) |
 | 3 | (1163, 302, 85, 85) |
 
+Requiem Mod Rects (2 slots) at 1.0 scale — same icon positions as the inner
+two 4-player slots:
+| Slot | (x, y, w, h) |
+|------|--------------|
+| 1 | (811, 315, 55, 55) |
+| 2 | (1053, 315, 55, 55) |
+
 **5. Reward Screen Detection**
 After step 3, the icon scan polls for the reward screen. Rarity icons (common,
 uncommon, rare) are detected via template matching at 7 known positions (4-slot
