@@ -1926,6 +1926,26 @@ export function parseInventory(raw, exports, dict, locale = 'en', i18nData = nul
     primeItemCounts.set(un, item.ItemCount ?? 1);
   }
 
+  // Reverse lookup: full prime items consumed by other recipes. Aklex Prime
+  // needs two built Lex Primes, which is easy to miss when only the part
+  // quantities for a single Lex Prime set are shown.
+  const primeItemConsumers = new Map();
+  for (const consumer of Object.values(ERecipe ?? {})) {
+    if (!consumer?.resultType) continue;
+    const consumerName = resolveName(consumer.resultType, dict, locale, EW, ES, ER, EWf, EA, EM, ECust, EGear, ERecipe);
+    for (const ing of (consumer.ingredients ?? [])) {
+      if (!ing.ItemType) continue;
+      const list = primeItemConsumers.get(ing.ItemType) ?? [];
+      const existing = list.find(d => d.resultType === consumer.resultType);
+      if (existing) {
+        existing.count += ing.ItemCount ?? 1;
+      } else {
+        list.push({ name: consumerName, resultType: consumer.resultType, count: ing.ItemCount ?? 1 });
+      }
+      primeItemConsumers.set(ing.ItemType, list);
+    }
+  }
+
   // Find all prime weapon/warframe recipes and build sets
   const seenPrimeSets = new Set();
   for (const [bpKey, recipe] of Object.entries(ERecipe ?? {})) {
@@ -2008,7 +2028,11 @@ export function parseInventory(raw, exports, dict, locale = 'en', i18nData = nul
         if (wp && typeof wp.vaulted === 'boolean') return wp.vaulted;
         return false;
       })();
-      primeSets[baseName] = { name: baseName, parts: setParts, ownedCount, totalCount, image: parentImage, setPath: recipe.resultType, vaulted: parentVaulted };
+      const requiredBy = (primeItemConsumers.get(recipe.resultType) ?? [])
+        .filter(d => d.resultType !== recipe.resultType)
+        .map(({ name, count }) => ({ name, count }));
+
+      primeSets[baseName] = { name: baseName, parts: setParts, ownedCount, totalCount, image: parentImage, setPath: recipe.resultType, vaulted: parentVaulted, requiredBy };
       // Also add individual parts to prime_parts array for backwards compatibility
       setParts.forEach(p => {
         if (p.owned) prime_parts.push({ ...p, setName: baseName, category: 'prime_parts' });
@@ -2513,10 +2537,17 @@ export function parseInventory(raw, exports, dict, locale = 'en', i18nData = nul
     (recipe.ingredients ?? []).forEach(ing => {
       if (!ing.ItemType) return;
       if (!neededForCrafting[ing.ItemType]) neededForCrafting[ing.ItemType] = [];
-      neededForCrafting[ing.ItemType].push({
-        name: resultName,
-        count: ing.ItemCount ?? 1,
-      });
+      const details = neededForCrafting[ing.ItemType];
+      const existing = details.find(d => d.resultType === recipe.resultType);
+      if (existing) {
+        existing.count += ing.ItemCount ?? 1;
+      } else {
+        details.push({
+          name: resultName,
+          resultType: recipe.resultType,
+          count: ing.ItemCount ?? 1,
+        });
+      }
     });
   });
   // Annotate items in the `all` array that are needed as ingredients
