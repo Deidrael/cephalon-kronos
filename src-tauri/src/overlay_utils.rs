@@ -130,9 +130,12 @@ pub fn get_overlay_monitor(app_handle: &AppHandle, label: &str) -> Result<tauri:
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "no monitor found".to_string())
     } else {
-        // Game overlays always follow Warframe's monitor.
-        // If Warframe isn't running (e.g. testing), fall back to the
-        // cached main-window monitor, or primary.
+        // Game overlays always follow Warframe's monitor. Refresh the rect
+        // synchronously so the first overlay shown right after startup also
+        // gets the correct global origin, not a stale/absent cache.
+        #[cfg(target_os = "linux")]
+        update_warframe_cache();
+
         if let Some(mon) = warframe_monitor(app_handle) {
             return Ok(mon);
         }
@@ -202,9 +205,28 @@ fn calculate_position(
         _ => (mon_size.width as i32 - phys_w - margin, margin),
     };
 
+    // Under Wayland, Tauri can report a monitor origin as (0,0) while X11 places
+    // the game at a global offset. The cached rect uses global X11 coordinates;
+    // apply its origin delta for game overlays when its size matches the monitor.
+    #[cfg(target_os = "linux")]
+    let (dx, dy) = if matches!(label, "overlay-tl" | "overlay-tr" | "overlay-tc") {
+        (0, 0)
+    } else {
+        WARFRAME_CACHE
+            .lock()
+            .ok()
+            .and_then(|cache| *cache)
+            .filter(|rect| rect.w == mon_size.width && rect.h == mon_size.height)
+            .map(|rect| (rect.x - mon_pos.x, rect.y - mon_pos.y))
+            .unwrap_or((0, 0))
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let (dx, dy) = (0, 0);
+
     PhysicalPosition {
-        x: mon_pos.x + lx,
-        y: mon_pos.y + ly,
+        x: mon_pos.x + lx + dx,
+        y: mon_pos.y + ly + dy,
     }
 }
 
@@ -487,10 +509,50 @@ fn create_overlay_window(app_handle: &AppHandle, label: &str) -> Result<tauri::W
         .visible(false);
     let window = builder.build().map_err(|e| format!("failed to create overlay '{}': {}", label, e))?;
 
-    window.show().map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
-    { let _ = crate::ensure_gtk_overlay_wrapper(&window); }
-    window.hide().map_err(|e| e.to_string())?;
+    {
+        use gtk::prelude::*;
+
+        // The one-time show/hide used to initialize the webview wrapper used to
+        // happen before we set override-redirect or a position.  Hyprland then
+        // tiled that first frame on whichever monitor had focus (the laptop
+        // when the test button was clicked), which is the flash the user saw.
+        // Make the initialization map an override-redirect window that is
+        // already at the final global position.
+        if let Ok(gtk_win) = window.gtk_window() {
+            gtk_win.realize();
+            if let Some(gdk_win) = gtk_win.window() {
+                gdk_win.set_override_redirect(true);
+            }
+        }
+
+        let monitor = get_overlay_monitor(app_handle, label)?;
+        let (last_w, last_h) = get_last_overlay_size(label).unwrap_or((w, h));
+        let pos = calculate_position(label, &monitor, last_w, last_h);
+        let _ = window.set_position(PhysicalPosition { x: pos.x, y: pos.y });
+        let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+            width: last_w as u32,
+            height: last_h as u32,
+        }));
+        if let Some((xdisplay, xid)) = get_x11_ids(&window) {
+            apply_x11_overlay_hints(
+                xdisplay,
+                xid,
+                false,
+                Some((pos.x, pos.y, last_w as u32, last_h as u32)),
+            );
+        }
+
+        window.show().map_err(|e| e.to_string())?;
+        let _ = crate::ensure_gtk_overlay_wrapper(&window);
+        window.hide().map_err(|e| e.to_string())?;
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        window.show().map_err(|e| e.to_string())?;
+        window.hide().map_err(|e| e.to_string())?;
+    }
 
     Ok(window)
 }
@@ -626,11 +688,18 @@ pub fn show_window_internal(app_handle: &AppHandle, label: &str) -> Result<(), S
             apply_x11_overlay_hints(xdisplay, xid, was_visible, None);
         }
 
-        // Position is set via single authoritative X11 XMoveWindow call after
-        // show/map - no Tauri set_position call here to avoid racing with X11.
-        // One positioning path per platform, cfg-gated.
+        // Place the window before the first map and reassert with XMoveWindow
+        // after it. Tauri's set_position is used only to keep GDK's internal
+        // position in sync with those X11 moves.
 
         if !was_visible {
+            // Place the window while it is still unmapped so the first mapped
+            // frame is already at the correct global position (no laptop flash).
+            let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                x: pos.x,
+                y: pos.y,
+            }));
+            force_position_x11(&window, pos.x, pos.y);
             // First show: Tauri's show() acts as the XMapWindow
             window.show().map_err(|e| format!("show() failed: {e}"))?;
             // Let KWin finish any MapNotify processing before we force the
@@ -688,6 +757,33 @@ pub fn show_window_internal(app_handle: &AppHandle, label: &str) -> Result<(), S
         .map_err(|e| format!("set_skip_taskbar failed: {e}"))?;
 
     apply_platform_patches(&window)?;
+
+    // Tauri's set_size/state calls above can reapply a monitor-relative
+    // position and undo the earlier XMoveWindow. Reassert the computed global
+    // position as the final step on Linux.
+    #[cfg(target_os = "linux")]
+    {
+        force_position_x11(&window, pos.x, pos.y);
+        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+            x: pos.x,
+            y: pos.y,
+        }));
+        let win = window.clone();
+        let ah = app_handle.clone();
+        let lbl = label.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            // Recompute from the *current* size - the first show uses the
+            // default 640x140, then the frontend resizes to 1000x212.  A
+            // captured stale position would move the 1000px overlay back to
+            // the 640px centre 250 ms later.
+            if let Ok(mon) = get_overlay_monitor(&ah, &lbl) {
+                let (cw, ch) = get_last_overlay_size(&lbl).unwrap_or((w, h));
+                let p = calculate_position(&lbl, &mon, cw, ch);
+                force_position_x11(&win, p.x, p.y);
+            }
+        });
+    }
 
     // Restore main window focus if it was focused before showing overlay
     if main_had_focus {
@@ -837,6 +933,11 @@ pub fn resize_overlay_window(
                 apply_x11_overlay_hints(xdisplay, xid, was_visible, None);
             }
             if !was_visible {
+                let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                    x: pos.x,
+                    y: pos.y,
+                }));
+                force_position_x11(&window, pos.x, pos.y);
                 window.show().map_err(|e| format!("show failed: {e}"))?;
             }
             force_position_x11(&window, pos.x, pos.y);
@@ -870,6 +971,28 @@ pub fn resize_overlay_window(
         }
         window.set_ignore_cursor_events(true)
             .map_err(|e| format!("set_ignore_cursor_events failed: {e}"))?;
+
+        // set_size() can make Tauri reapply a local position; reassert the
+        // computed global X11 position after all resizing/state changes.
+        #[cfg(target_os = "linux")]
+        {
+            force_position_x11(&window, pos.x, pos.y);
+            let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                x: pos.x,
+                y: pos.y,
+            }));
+            let win = window.clone();
+            let ah = app_handle.clone();
+            let lbl = label.to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(250));
+                if let Ok(mon) = get_overlay_monitor(&ah, &lbl) {
+                    let (cw, ch) = get_last_overlay_size(&lbl).unwrap_or((width, height));
+                    let p = calculate_position(&lbl, &mon, cw, ch);
+                    force_position_x11(&win, p.x, p.y);
+                }
+            });
+        }
     } else {
         clear_shown_overlay(label);
         window.hide().map_err(|e| format!("hide failed: {e}"))?;
@@ -915,7 +1038,7 @@ pub fn fetch_warframe_rect_sync() -> Option<(i32, i32, u32, u32)> {
     let (w_str, h_str) = geom_str.split_once('x')?;
     Some((
         px.trim().parse().ok()?,
-        py.trim().parse().ok()?,
+        py.trim().split_whitespace().next()?.parse().ok()?,
         w_str.trim().parse().ok()?,
         h_str.trim().parse().ok()?,
     ))
@@ -1011,14 +1134,13 @@ fn fetch_warframe_rect_from_active_window() -> Option<(i32, i32, u32, u32)> {
 
 /// Force-refresh the Warframe window cache (called from focus watcher thread).
 fn update_warframe_cache() {
-    let cache = if let Some((x, y, w, h)) = fetch_warframe_rect_sync() {
-        Some(WarframeRect { x, y, w, h })
-    } else if let Some((x, y, w, h)) = fetch_warframe_rect_from_active_window() {
-        Some(WarframeRect { x, y, w, h })
-    } else {
-        None
-    };
-    *WARFRAME_CACHE.lock().unwrap() = cache;
+    // Keep the last known rect if both probes fail. A transient xdotool/focus
+    // failure must not make overlays fall back to the main-window monitor.
+    if let Some((x, y, w, h)) = fetch_warframe_rect_sync()
+        .or_else(fetch_warframe_rect_from_active_window)
+    {
+        *WARFRAME_CACHE.lock().unwrap() = Some(WarframeRect { x, y, w, h });
+    }
 }
 
 /// Resolve Warframe's monitor by containment matching against Tauri's own
@@ -1032,15 +1154,26 @@ fn warframe_monitor(app_handle: &AppHandle) -> Option<tauri::Monitor> {
         let rect = (*cache)?;
         (rect.x, rect.y, rect.w, rect.h)
     };
+    let monitors = app_handle.available_monitors().ok()?;
+
+    // Prefer containment when Tauri reports global monitor origins.
     let cx = x + w as i32 / 2;
     let cy = y + h as i32 / 2;
-
-    let monitors = app_handle.available_monitors().ok()?;
-    monitors.into_iter().find(|m| {
+    if let Some(mon) = monitors.iter().find(|m| {
         let pos = m.position();
         let size = m.size();
         cx >= pos.x && cx < pos.x + size.width as i32 &&
         cy >= pos.y && cy < pos.y + size.height as i32
+    }) {
+        return Some(mon.clone());
+    }
+
+    // Under Wayland, Tauri may report every monitor with a local (0,0)
+    // origin, so the global X11 rect centre cannot be contained by any
+    // monitor.  A fullscreen game rect matches its display by size instead.
+    monitors.into_iter().find(|m| {
+        let size = m.size();
+        size.width == w && size.height == h
     })
 }
 
