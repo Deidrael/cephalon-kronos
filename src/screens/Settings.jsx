@@ -126,7 +126,7 @@ export default function SettingsScreen() {
     () => getSetting('update_on_startup', true)
   );
 
-  const { updateState, checkForUpdates, installLatestUpdate } = useUpdate();
+  const { updateState, checkForUpdates, installLatestUpdate, selfUpdateDisabled } = useUpdate();
 
   const handleInstallUpdate = async () => {
     try {
@@ -1039,12 +1039,17 @@ export default function SettingsScreen() {
               <div className="bg-kronos-panel/30 rounded-xl p-4 border border-white/5 space-y-3">
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-[10px] font-black uppercase tracking-widest text-kronos-dim">{t('settings.version')} {version}</p>
-                  <Toggle
-                    checked={updateOnStartup}
-                    onChange={handleSetUpdateOnStartup}
-                    label={t('settings.check_on_startup')} />
-                  
+                  {!selfUpdateDisabled &&
+                    <Toggle
+                      checked={updateOnStartup}
+                      onChange={handleSetUpdateOnStartup}
+                      label={t('settings.check_on_startup')} />
+                  }
                 </div>
+
+                {selfUpdateDisabled &&
+                <p className="text-xs text-kronos-dim">{t('settings.updates_managed_by_package_manager')}</p>
+                }
 
                 {updateState.status === 'idle' &&
                 <p className="text-xs text-kronos-dim">{t('settings.check_for_update')}</p>
@@ -1089,6 +1094,7 @@ export default function SettingsScreen() {
                   </div>
                 }
 
+                {!selfUpdateDisabled &&
                 <div className="flex flex-wrap gap-2 pt-2">
                   <button
                     onClick={checkForUpdates}
@@ -1109,6 +1115,7 @@ export default function SettingsScreen() {
                   </button>
                   }
                 </div>
+                }
               </div>
             </div>
 

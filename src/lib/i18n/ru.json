@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "Переключить боковую панель",
     "settings.check_for_updates": "Проверить обновления",
     "settings.check_on_startup": "Проверять при запуске",
+    "settings.updates_managed_by_package_manager": "Обновлениями управляет менеджер пакетов.",
     "settings.hide_sidebar": "Скрыть боковую панель",
     "settings.none": "Нет",
     "settings.no_release_notes": "Заметки о выпуске недоступны.",

@@ -1218,6 +1218,7 @@
     "settings.action_toggle_sidebar": "Afficher/masquer la barre latérale",
     "settings.check_for_updates": "Rechercher des mises à jour",
     "settings.check_on_startup": "Vérifier au démarrage",
+    "settings.updates_managed_by_package_manager": "Les mises à jour sont gérées par votre gestionnaire de paquets.",
     "settings.hide_sidebar": "Masquer la barre latérale",
     "settings.none": "Aucun",
     "settings.no_release_notes": "Aucune note de version disponible.",

@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "สลับแถบด้านข้าง",
     "settings.check_for_updates": "ตรวจสอบอัปเดต",
     "settings.check_on_startup": "ตรวจสอบเมื่อเริ่มต้น",
+    "settings.updates_managed_by_package_manager": "การอัปเดตได้รับการจัดการโดยตัวจัดการแพ็กเกจของคุณ",
     "settings.hide_sidebar": "ซ่อนแถบด้านข้าง",
     "settings.none": "ไม่มี",
     "settings.no_release_notes": "ไม่มีบันทึกการอัปเดต",

@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "Kenar çubuğunu değiştir",
     "settings.check_for_updates": "Güncellemeleri kontrol et",
     "settings.check_on_startup": "Başlangıçta kontrol et",
+    "settings.updates_managed_by_package_manager": "Güncellemeler paket yöneticiniz tarafından yönetilir.",
     "settings.hide_sidebar": "Kenar çubuğunu gizle",
     "settings.none": "Yok",
     "settings.no_release_notes": "Sürüm notu yok.",

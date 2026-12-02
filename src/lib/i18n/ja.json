@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "サイドバーを切り替え",
     "settings.check_for_updates": "アップデートを確認",
     "settings.check_on_startup": "起動時に確認",
+    "settings.updates_managed_by_package_manager": "アップデートはパッケージマネージャーによって管理されています。",
     "settings.hide_sidebar": "サイドバーを隠す",
     "settings.none": "なし",
     "settings.no_release_notes": "リリースノートはありません。",

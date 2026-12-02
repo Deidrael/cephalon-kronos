@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "切換側邊欄",
     "settings.check_for_updates": "檢查更新",
     "settings.check_on_startup": "啟動時檢查",
+    "settings.updates_managed_by_package_manager": "更新由您的套件管理員管理。",
     "settings.hide_sidebar": "隱藏側邊欄",
     "settings.none": "無",
     "settings.no_release_notes": "無版本說明。",

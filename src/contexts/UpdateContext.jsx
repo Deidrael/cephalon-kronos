@@ -11,12 +11,20 @@ export function UpdateProvider({ children }) {
   const checkedRef = useRef(false)
   const latestUpdateRef = useRef(null)
   const [platformInfo, setPlatformInfo] = useState(null)
+  const [platformLoaded, setPlatformLoaded] = useState(false)
 
   useEffect(() => {
-    invoke('get_platform_info').then(setPlatformInfo).catch(() => {})
+    invoke('get_platform_info')
+      .then(setPlatformInfo)
+      .catch(() => {})
+      .finally(() => setPlatformLoaded(true))
   }, [])
 
   const checkForUpdates = useCallback(async () => {
+    if (platformInfo?.self_update_disabled) {
+      setUpdateState({ status: 'disabled', manifest: null, error: null })
+      return
+    }
     setUpdateState({ status: 'checking', manifest: null, error: null })
     try {
       const result = await check()
@@ -44,9 +52,13 @@ export function UpdateProvider({ children }) {
     } catch (err) {
       setUpdateState({ status: 'error', manifest: null, error: err?.message ?? String(err) })
     }
-  }, [])
+  }, [platformInfo])
 
   const installLatestUpdate = useCallback(async () => {
+    if (platformInfo?.self_update_disabled) {
+      setUpdateState({ status: 'disabled', manifest: null, error: null })
+      return
+    }
     if (!latestUpdateRef.current) {
       setUpdateState({ status: 'error', manifest: null, error: 'No update available to install' })
       return
@@ -78,16 +90,26 @@ export function UpdateProvider({ children }) {
   }, [platformInfo, updateState.manifest?.downloadUrl])
 
   useEffect(() => {
-    if (checkedRef.current) return
+    if (!platformLoaded || checkedRef.current) return
     checkedRef.current = true
+    if (platformInfo?.self_update_disabled) {
+      setUpdateState({ status: 'disabled', manifest: null, error: null })
+      return
+    }
     const autoCheck = getSetting('update_on_startup', true)
     if (autoCheck) {
       checkForUpdates()
     }
-  }, [checkForUpdates])
+  }, [platformLoaded, platformInfo, checkForUpdates])
 
   return (
-    <UpdateContext.Provider value={{ updateState, checkForUpdates, installLatestUpdate, platformInfo }}>
+    <UpdateContext.Provider value={{
+      updateState,
+      checkForUpdates,
+      installLatestUpdate,
+      platformInfo,
+      selfUpdateDisabled: platformInfo?.self_update_disabled ?? false,
+    }}>
       {children}
     </UpdateContext.Provider>
   )

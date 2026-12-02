@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "Перемкнути бічну панель",
     "settings.check_for_updates": "Перевірити оновлення",
     "settings.check_on_startup": "Перевіряти під час запуску",
+    "settings.updates_managed_by_package_manager": "Оновленнями керує менеджер пакетів.",
     "settings.hide_sidebar": "Сховати бічну панель",
     "settings.none": "Немає",
     "settings.no_release_notes": "Немає приміток до версії.",

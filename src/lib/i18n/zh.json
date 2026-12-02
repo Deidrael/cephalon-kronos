@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "切换侧边栏",
     "settings.check_for_updates": "检查更新",
     "settings.check_on_startup": "启动时检查",
+    "settings.updates_managed_by_package_manager": "更新由你的包管理器管理。",
     "settings.hide_sidebar": "隐藏侧边栏",
     "settings.none": "无",
     "settings.no_release_notes": "无版本说明。",

@@ -2671,10 +2671,32 @@ async fn show_notification(
     Ok(())
 }
 
+/// Whether in-app self-update must stay disabled because the app is managed by
+/// an external package manager (currently Nix). The env var lets a package
+/// wrapper opt in without platform-specific detection; the path fallback keeps
+/// direct `/nix/store` runs from trying to replace themselves.
+fn self_update_disabled() -> bool {
+    if std::env::var_os("CEPHALON_DISABLE_SELF_UPDATE").is_some() {
+        return true;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if exe.starts_with("/nix/store") {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 #[tauri::command]
 fn get_platform_info() -> serde_json::Value {
     serde_json::json!({
         "is_appimage": std::env::var("APPIMAGE").is_ok(),
+        "self_update_disabled": self_update_disabled(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
     })
@@ -2682,6 +2704,13 @@ fn get_platform_info() -> serde_json::Value {
 
 #[tauri::command]
 async fn download_appimage_update(url: String) -> Result<String, String> {
+    if self_update_disabled() {
+        return Err(
+            "Self-update is disabled for this build. Update through your package manager."
+                .to_string(),
+        );
+    }
+
     let appimage_path =
         std::env::var("APPIMAGE").map_err(|_| "Not running from AppImage".to_string())?;
     let parent = std::path::Path::new(&appimage_path)

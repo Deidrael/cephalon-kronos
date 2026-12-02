@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "Seitenleiste umschalten",
     "settings.check_for_updates": "Nach Updates suchen",
     "settings.check_on_startup": "Beim Start prüfen",
+    "settings.updates_managed_by_package_manager": "Updates werden von deinem Paketmanager verwaltet.",
     "settings.hide_sidebar": "Seitenleiste ausblenden",
     "settings.none": "Keine",
     "settings.no_release_notes": "Keine Versionshinweise verfügbar.",

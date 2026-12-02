@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "Alternar barra lateral",
     "settings.check_for_updates": "Buscar actualizaciones",
     "settings.check_on_startup": "Comprobar al iniciar",
+    "settings.updates_managed_by_package_manager": "Las actualizaciones las gestiona tu gestor de paquetes.",
     "settings.hide_sidebar": "Ocultar barra lateral",
     "settings.none": "Ninguno",
     "settings.no_release_notes": "No hay notas de versión disponibles.",

@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "Przełącz pasek boczny",
     "settings.check_for_updates": "Sprawdź aktualizacje",
     "settings.check_on_startup": "Sprawdzaj przy starcie",
+    "settings.updates_managed_by_package_manager": "Aktualizacjami zarządza menedżer pakietów.",
     "settings.hide_sidebar": "Ukryj pasek boczny",
     "settings.none": "Brak",
     "settings.no_release_notes": "Brak notatek wydania.",

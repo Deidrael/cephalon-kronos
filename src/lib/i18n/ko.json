@@ -1189,6 +1189,7 @@
     "settings.action_toggle_sidebar": "사이드바 토글",
     "settings.check_for_updates": "업데이트 확인",
     "settings.check_on_startup": "시작 시 확인",
+    "settings.updates_managed_by_package_manager": "업데이트는 패키지 관리자에서 관리됩니다.",
     "settings.hide_sidebar": "사이드바 숨기기",
     "settings.none": "없음",
     "settings.no_release_notes": "릴리즈 노트가 없습니다.",

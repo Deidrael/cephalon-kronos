@@ -1225,6 +1225,7 @@
     "settings.action_toggle_sidebar": "Toggle Sidebar",
     "settings.check_for_updates": "Check for Updates",
     "settings.check_on_startup": "Check on Startup",
+    "settings.updates_managed_by_package_manager": "Updates are managed by your package manager.",
     "settings.hide_sidebar": "Hide Sidebar",
     "settings.none": "None",
     "settings.no_release_notes": "No release notes available.",
